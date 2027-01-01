@@ -43,7 +43,7 @@ function demo(){
   const geo=new THREE.LatheGeometry(profile,64),p=geo.attributes.position;
   for(let i=0;i<p.count;i++){
     const x=p.getX(i),y=p.getY(i),z=p.getZ(i),a=Math.atan2(x,z);
-    const bump=.10*Math.exp(-((y-.53)/.065)**2- (a/.48)**2);
+    const bump=.10*Math.exp(-(((y-.53)/.065)**2+(a/.48)**2));
     const r=Math.hypot(x,z);
     if(r>1e-6)p.setXYZ(i,x+x/r*bump,y,z+z/r*bump);
   }
@@ -112,7 +112,7 @@ function drawStock(stock){
     stockMesh.setColorAt(q,error&&target?(target[i]?blue:orange):white);q++;
   }
   stockMesh.count=q;stockMesh.instanceMatrix.needsUpdate=true;if(stockMesh.instanceColor)stockMesh.instanceColor.needsUpdate=true;
-  matStock.transparent=$('transparent').checked;matStock.opacity=matStock.transparent?.30:1;matStock.depthWrite=!matStock.transparent;matStock.needsUpdate=true;
+  matStock.transparent=$('transparent').checked;matStock.opacity=matStock.transparent ? .30 : 1;matStock.depthWrite=!matStock.transparent;matStock.needsUpdate=true;
   if(source)source.visible=$('ghost').checked;
 }
 async function voxelize(){
