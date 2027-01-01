@@ -23,7 +23,7 @@ const world=new THREE.Group(),rotor=new THREE.Group(),machine=new THREE.Group();
 const matStock=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.8,transparent:true,opacity:.32,depthWrite:false});
 const matTarget=new THREE.MeshBasicMaterial({color:0x45b2ff,transparent:true,opacity:.34,depthTest:false,depthWrite:false,side:THREE.DoubleSide});
 const wire=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3()]),new THREE.LineBasicMaterial({color:0xff9a52,depthTest:false}));wire.renderOrder=10;machine.add(wire);wire.visible=false;
-let selectedSplit=null,raw=null,source=null,stockMesh=null,splitMesh=null,grid=null,target=null,settings=null,results=null,worker=null,playing=false,busy=false,dirty=false,frameTime=0,lastDraw=0,lastT=0,modelName='Krasnal demonstracyjny';
+let playback=null,selectedSplit=null,raw=null,source=null,stockMesh=null,splitMesh=null,grid=null,target=null,settings=null,results=null,worker=null,playing=false,busy=false,dirty=false,frameTime=0,lastDraw=0,lastT=0,modelName='Krasnal demonstracyjny';
 const settingsNow=()=>normalizeSettings(Object.fromEntries(Object.keys(defaults).map(k=>[k,number(k)])));
 function resize(){
   const w=$('canvas').clientWidth,h=$('canvas').clientHeight;if(!w||!h)return;
@@ -36,7 +36,7 @@ function resetCamera(){
 }
 function dispose(obj,material=false){if(!obj)return;obj.removeFromParent();obj.geometry?.dispose();if(material)obj.material?.dispose();}
 function clearResults(){
-  playing=false;results=null;wire.visible=false;selectedSplit=null;$('validateSplit').disabled=true;$('autoSplit').disabled=true;$('exportParts').disabled=true;invalidateApproval();$('splitReport').textContent='';
+  playing=false;results=null;playback=null;wire.visible=false;selectedSplit=null;$('validateSplit').disabled=true;$('autoSplit').disabled=true;$('exportParts').disabled=true;invalidateApproval();$('splitReport').textContent='';
   for(const id of ['play','pause','reset','timeline','export','dryRun','production'])$(id).disabled=true;
   $('timeline').value=0;$('comparison').textContent='Uruchom obliczenia, aby porównać obie kinematyki.';$('splits').textContent='Brak wyników.';$('passInfo').textContent='Brak ścieżki.';
   dispose(splitMesh,true);splitMesh=null;rotor.rotation.z=0;
@@ -176,6 +176,7 @@ async function solve(){
 function finish(){worker?.terminate();worker=null;setBusy(false);}
 function showResults(){
   const a=results.sync,b=results.independent,fmt=(n,d=0)=>n.toLocaleString('pl',{maximumFractionDigits:d});
+  const totalTime=r=>{try{return fmt(motionPlan(r,settings,grid.size).blocks.reduce((n,b)=>n+(b.seconds||0),0)/60,1);}catch{return 'Brak bezpiecznej trajektorii';}};
   const rows=[
     ['Naddatek [cm³]',fmt(a.metrics.excessCm3,1),fmt(b.metrics.excessCm3,1)],
     ['Naddatek względem modelu',fmt(a.metrics.excessPercent,1)+'%',fmt(b.metrics.excessPercent,1)+'%'],
@@ -185,7 +186,7 @@ function showResults(){
     ['Przejścia z ciągłym obrotem',a.refinement?.continuous||0,b.refinement?.continuous||0],
     ['Cięcia w dostępnych wnękach',a.refinement?.channels||0,b.refinement?.channels||0],
     ['Dodatkowo usunięty naddatek [cm³]',fmt(a.refinement?.gainCm3||0,1),fmt(b.refinement?.gainCm3||0,1)],
-    ['Szac. czas ruchów [min]',fmt(a.seconds/60,1),fmt(b.seconds/60,1)],
+    ['Szac. czas ruchów [min]',totalTime(a),totalTime(b)],
     ['Poluzowanie celu',a.loose?'WYMAGA PODPORY':'Nie wykryto',b.loose?'WYMAGA PODPORY':'Nie wykryto']
   ];
   const delta=a.metrics.excessCm3-b.metrics.excessCm3;
@@ -194,7 +195,7 @@ function showResults(){
 }
 function active(){return results?.[$('mode').value];}
 function selectMode(){
-  playing=false;selectedSplit=null;$('validateSplit').disabled=true;$('splitReport').textContent='';const r=active();if(!r)return;
+  playing=false;playback=null;selectedSplit=null;invalidateApproval();$('validateSplit').disabled=true;$('exportParts').disabled=true;$('splitReport').textContent='';const r=active();if(!r)return;
   for(const id of ['play','pause','reset','timeline'])$(id).disabled=!r.passes.length;
   $('export').disabled=false;$('dryRun').disabled=!r.passes.length;$('autoSplit').disabled=!r.splits.length;$('timeline').value=0;lastT=0;dispose(splitMesh,true);splitMesh=null;
   $('splits').replaceChildren();
@@ -203,9 +204,11 @@ function selectMode(){
     const btn=document.createElement('button');btn.textContent=(i+1)+'. '+['X','Y','Z'][s.axis]+' = '+s.pos.toFixed(1)+' mm · szew ~'+(s.seamArea/100).toFixed(1)+' cm²';
     btn.onclick=()=>showSplit(s);$('splits').appendChild(btn);
   }
+  try{playback=buildPlayback(motionPlan(r,settings,grid.size));}catch(e){$('passInfo').textContent=e.message;for(const id of ['play','pause','reset','timeline','export','dryRun'])$(id).disabled=true;}
   updateFrame();
 }
 function showSplit(s){
+  if(busy)return;
   selectedSplit=s;$('validateSplit').disabled=busy;$('exportParts').disabled=busy;$('splitReport').textContent='';
   dispose(splitMesh,true);
   const dims=grid.size.filter((_,i)=>i!==s.axis),geo=new THREE.PlaneGeometry(...dims);
@@ -219,27 +222,41 @@ function showSplit(s){
   playing=false;$('timeline').value=1;updateFrame();
   $('passInfo').textContent='Proponowany szew: '+['X','Y','Z'][s.axis]+' = '+s.pos.toFixed(1)+' mm. Naddatek w pobliżu: '+s.nearExcessCm3.toFixed(1)+' cm³. Części wymagają osobnego planu.';
 }
-function updateFrame(){
-  if(!grid)return;const r=active();if(!r?.passes.length){drawStock(r?.stock||filled(grid.n));wire.visible=false;return;}
-  const t=Number($('timeline').value),n=r.passes.length,u=Math.min(n-.000001,t*n),index=Math.floor(u),fraction=t>=1?1:u-index,pass=r.passes[index],p=pass.p,stock=filled(grid.n);
-  for(let j=0;j<index;j++){for(const i of r.passes[j].cut)stock[i]=0;for(const i of r.passes[j].offcuts)stock[i]=0;}
-  const cutting=fraction<.8,tCut=cutting?fraction/.8:1-(fraction-.8)/.2;
-  const frames=passFrames(pass,settings),uFrame=tCut*(frames.length-1),jFrame=Math.min(frames.length-2,Math.floor(uFrame));
-  const q=interpolate(frames[jFrame],frames[jFrame+1],uFrame-jFrame);
-  if(pass.cutAt){
-    for(let j=0;j<pass.cut.length;j++)if(!cutting||pass.cutAt[j]<=tCut)stock[pass.cut[j]]=0;
-  }else{
-    const h=p.hi-(p.hi-p.lo)*tCut;
-    for(let j=0;j<pass.cut.length;j++)if(!cutting||pass.cutH[j]>=h)stock[pass.cut[j]]=0;
+function buildPlayback(motion){
+  let total=0,previous=null,progress=0,passIndex=-1;const segments=[];
+  for(const b of motion.blocks){
+    if(passIndex!==b.passIndex){progress=0;passIndex=b.passIndex;}
+    if(!previous&&b.q){previous=b.q;continue;}
+    const duration=b.kind==='pause'?2:b.seconds||.05;
+    segments.push({...b,start:total,end:total+duration,q0:previous,q1:b.q||previous,progress0:progress});
+    total+=duration;previous=b.q||previous;progress=b.cutProgress;
   }
-  if(fraction>=1||!cutting)for(const i of pass.offcuts)stock[i]=0;
+  return {segments,total};
+}
+function updateFrame(){
+  if(!grid)return;const r=active();if(!r?.passes.length||!playback?.segments.length){drawStock(r?.stock||filled(grid.n));wire.visible=false;return;}
+  const t=Number($('timeline').value),at=t*playback.total,segs=playback.segments;
+  let lo=0,hi=segs.length-1;
+  while(lo<hi){const mid=(lo+hi)>>1;if(segs[mid].end<at)lo=mid+1;else hi=mid;}
+  const seg=segs[lo],fraction=Math.max(0,Math.min(1,(at-seg.start)/(seg.end-seg.start))),index=seg.passIndex,pass=r.passes[index],p=pass.p,stock=filled(grid.n);
+  const tCut=seg.progress0+(seg.cutProgress-seg.progress0)*fraction,q=interpolate(seg.q0,seg.q1,fraction);
+  for(let j=0;j<index;j++){for(const i of r.passes[j].cut)stock[i]=0;for(const i of r.passes[j].offcuts)stock[i]=0;}
+  if(pass.cutAt){
+    for(let j=0;j<pass.cut.length;j++)if(pass.cutAt[j]<=tCut+1e-8)stock[pass.cut[j]]=0;
+  }else if(tCut>0){
+    const h=p.hi-(p.hi-p.lo)*tCut;
+    for(let j=0;j<pass.cut.length;j++)if(pass.cutH[j]>=h-1e-6)stock[pass.cut[j]]=0;
+  }
+  if(seg.action==='clear'&&fraction>=.5||t>=1)for(const i of pass.offcuts)stock[i]=0;
   rotor.rotation.z=q[4]*Math.PI/180;
   const points=[[-settings.span/2,q[0],q[1]],[settings.span/2,q[2],q[3]]],pos=wire.geometry.attributes.position;
   points.forEach((v,i)=>pos.setXYZ(i,...v));pos.needsUpdate=true;wire.geometry.computeBoundingSphere();wire.visible=true;
   drawStock(stock);
   const type=pass.kind==='continuous'?'Ciągły obrót i interpolacja osi':pass.kind==='channel'?'Dostępna wnęka':'Cięcie indeksowane';
-  $('passInfo').textContent='Przejście '+(index+1)+'/'+n+' | '+type+' | Stół '+q[4].toFixed(1)+'° | '+(cutting?'Cięcie':'Odwrót / usunięcie odpadów')+' | YL/ZL '+q.slice(0,2).map(v=>v.toFixed(1)).join(' / ')+' | YR/ZR '+q.slice(2,4).map(v=>v.toFixed(1)).join(' / ');
+  const action={cut:'Cięcie',retrace:'Odwrót po ścieżce',park:'Pozycja bezpieczna',index:'Obrót / ustawienie osi',approach:'Dojazd',pause:seg.action==='clear'?'Ręczne usunięcie odpadów':'Kontrola mocowania'}[seg.kind]||seg.kind;
+  $('passInfo').textContent='Przejście '+(index+1)+'/'+r.passes.length+' | '+type+' | '+action+' | Stół '+q[4].toFixed(1)+'° | YL/ZL '+q.slice(0,2).map(v=>v.toFixed(1)).join(' / ')+' | YR/ZR '+q.slice(2,4).map(v=>v.toFixed(1)).join(' / ');
 }
+
 function download(name,data,type='application/octet-stream'){
   const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
@@ -345,8 +362,8 @@ $('validateSplit').onclick=()=>{
 for(const el of document.querySelectorAll('#controls .fields input,#controls .fields select'))el.addEventListener('change',invalidate);
 function animate(now){
   requestAnimationFrame(animate);controls.update();
-  if(playing&&active()?.passes.length){
-    const dt=Math.min(.1,(now-frameTime)/1000);frameTime=now;lastT=Math.min(1,Number($('timeline').value)+dt*number('speed')/(active().passes.length*5));
+  if(playing&&playback?.total){
+    const dt=Math.min(.1,(now-frameTime)/1000);frameTime=now;lastT=Math.min(1,Number($('timeline').value)+dt*number('speed')/playback.total);
     $('timeline').value=lastT;if(now-lastDraw>65||lastT>=1){updateFrame();lastDraw=now;}if(lastT>=1)playing=false;
   }
   renderer.render(scene,camera);
