@@ -2,7 +2,7 @@
 // Manifold rejects non-watertight or inconsistently oriented meshes.
 let kernelPromise;
 async function kernel(){
-  if(!kernelPromise)kernelPromise=import('https://cdn.jsdelivr.net/npm/manifold-3d@3.1.1/manifold.js').then(async ({default:Module})=>{
+  if(!kernelPromise)kernelPromise=(typeof window==='undefined'?import('manifold-3d'):import('https://cdn.jsdelivr.net/npm/manifold-3d@3.1.1/manifold.js')).then(async ({default:Module})=>{
     const wasm=await Module();wasm.setup();return wasm;
   }).catch(e=>{kernelPromise=null;throw e;});
   return kernelPromise;
