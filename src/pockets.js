@@ -170,7 +170,7 @@ export function finishPockets(g,target,base,settings,onProgress=()=>{},budget=12
       }
       pool.sort((a,b)=>b.score-a.score);
       // Don't let three nearly identical rejected poses stop the search.
-      for(const candidate of pool.slice(0,12)){
+      for(const candidate of pool.slice(0,36)){
         attempted++;
         const r=sweepPath(g,target,stock,s,candidate.frames);
         const gain=r?r.cut.length+r.offcuts.length:0;
@@ -179,13 +179,13 @@ export function finishPockets(g,target,base,settings,onProgress=()=>{},budget=12
         if(winner.gain>=Math.max(24,residual.length*.025))break;
       }
     }
-    if(!winner){stop='searched';break;}
+    if(!winner){stop='no-accepted-candidate';break;}
     const {r,p}=winner;
     stock=r.remaining;seconds+=r.seconds*2;const {remaining,...pass}=r;
     passes.push({...pass,p,kind:'pocket'});accepted++;failed.clear();
     onProgress((round+1)/budget,{accepted,scanned,attempted,remaining:before?metrics(g,target,stock).excess:0});
   }
-  const resultMetrics=metrics(g,target,stock);onProgress(1,{accepted,scanned,attempted,remaining:resultMetrics.excess});
+  const resultMetrics=metrics(g,target,stock);if(!resultMetrics.excess)stop='empty';onProgress(1,{accepted,scanned,attempted,remaining:resultMetrics.excess});
   return {...base,stock,passes,seconds,metrics:resultMetrics,pockets:{
     passes:(base.pockets?.passes||0)+accepted,scanned:(base.pockets?.scanned||0)+scanned,attempted:(base.pockets?.attempted||0)+attempted,
     gainCm3:(base.pockets?.gainCm3||0)+(before-resultMetrics.excess)*g.volume/1000,stop}};
