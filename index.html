@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>3DHWC | Hot-wire CNC simulator</title>
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head><body>
+<header><strong>3DHWC</strong><span>HOT-WIRE CNC / DIGITAL TWIN</span><small>V3 · residual CAM · mm</small></header>
+<main><aside id="controls">
+<h2>01 / Model i materiał</h2><label>Import STL / OBJ / GLB<input id="file" type="file" accept=".stl,.obj,.glb"></label>
+<button id="demo">Załaduj krasnala testowego</button>
+<p id="modelInfo" class="muted">Model demonstracyjny</p>
+<div class="fields">
+<label>Wysokość modelu [mm]<input id="height" type="number" value="300" min="1"></label>
+<label>Oś pionowa pliku<select id="up"><option value="z">Z</option><option value="y">Y</option><option value="x">X</option></select></label>
+<label>Blok X [mm]<input id="sx" type="number" value="240" min="1"></label>
+<label>Blok Y [mm]<input id="sy" type="number" value="240" min="1"></label>
+<label>Blok Z [mm]<input id="sz" type="number" value="340" min="1"></label>
+<label>Voxel [mm]<input id="pitch" type="number" value="8" min="1" step="1"></label>
+</div>
+<h2>02 / Maszyna</h2>
+<div class="fields">
+<label>Rozstaw końców drutu<input id="span" type="number" value="600"></label>
+<label>Zakres osi Y<input id="travelY" type="number" value="750"></label>
+<label>Wysokość osi Z<input id="travelZ" type="number" value="850"></label>
+<label>Prześwit nad stołem<input id="clearance" type="number" value="100"></label>
+<label>Promień uchwytu<input id="fixtureRadius" type="number" value="12"></label>
+<label>Szerokość szczeliny<input id="kerf" type="number" value="1.5" step=".1"></label>
+<label>Margines ochronny<input id="safety" type="number" value=".5" step=".1"></label>
+<label>Posuw [mm/min]<input id="feed" type="number" value="180"></label>
+<label>Odwrót [mm/min]<input id="retract" type="number" value="600"></label>
+<label>Obrót [°/s]<input id="rotationSpeed" type="number" value="15"></label>
+<label>Indeks stołu [°]<input id="angleStep" type="number" value="15" min="5" max="180"></label>
+<label>Limit przejść<input id="maxPasses" type="number" value="36" min="1" max="96"></label>
+<label>Dodatkowe przejścia<input id="refinementPasses" type="number" value="8" min="0" max="24"></label><label>Lokalne cięcia naddatku<input id="pocketPasses" type="number" value="12" min="0" max="64"></label><label>Obrót w cięciu [°]<input id="continuousSweep" type="number" value="25" min="0" max="90"></label><label>Nachylenie Y/X<input id="independentSlope" type="number" value=".35" step=".05"></label>
+<label>Nachylenie Z/X<input id="independentTilt" type="number" value=".12" step=".02"></label>
+</div>
+<div class="actions"><button id="detailPreset">Tryb dokładny / lokalne cięcia</button><button id="preview">Aktualizuj podgląd</button><button id="solve" class="primary">Porównaj obie maszyny</button><button id="continueCut" disabled>Wytnij więcej z aktualnego wyniku</button><button id="cancel" disabled>Anuluj</button></div>
+<progress id="progress" value="0" max="1"></progress><p id="status" role="status">Gotowy.</p>
+</aside>
+<section id="workspace">
+<div id="viewport"><div class="legend"><span>● Materiał</span><span class="blue">● Model STL</span><span class="orange">● Drut / naddatek</span></div><div id="canvas"></div><div class="viewport-controls"><label><input id="ghost" type="checkbox" checked> Model X-ray</label><label><input id="transparent" type="checkbox" checked> Przezroczysty blok</label><label><input id="errors" type="checkbox"> Koloruj naddatek</label><button id="camera">Reset kamery</button></div></div>
+<div class="playback"><select id="mode"><option value="sync">A · Y/Z sprzężone + A</option><option value="independent">B · YL/ZL/YR/ZR + A</option></select><button id="play" disabled>▶ Start</button><button id="pause" disabled>Ⅱ Pauza</button><button id="reset" disabled>⟲</button><input id="timeline" type="range" min="0" max="1" step=".001" value="0" disabled><label>Tempo <select id="speed"><option value="1">1×</option><option value="10">10×</option><option value="50" selected>50×</option><option value="100">100×</option><option value="250">250×</option><option value="500">500×</option></select></label></div>
+<div id="passInfo" class="muted">Brak ścieżki.</div>
+<div class="results"><h2>03 / Wynik porównania</h2><div id="comparison">Uruchom obliczenia, aby porównać obie kinematyki.</div><h2>04 / Propozycje podziału</h2><p class="muted">Heurystyka: naddatek w pobliżu szwu / powierzchnia łączenia. Nie jest to dowód wykonalności części.</p><div id="splits">Brak wyników.</div><button id="autoSplit" disabled>Automatycznie wybierz najlepszy szew</button><button id="validateSplit" disabled>Przelicz obie części osobno</button><div id="splitReport" class="muted"></div><details class="panel"><summary>Podział źródłowej siatki STL i łączenia</summary>
+<div class="fields">
+<label>Łączenie<select id="joinMode"><option value="dowel">Osobne kołki + gniazda</option><option value="pin">Trzpień integralny + gniazdo</option><option value="none">Bez łączeń</option></select></label>
+<label>Liczba<input id="joinCount" type="number" value="2" min="1" max="8"></label>
+<label>Średnica [mm]<input id="joinDiameter" type="number" value="12" min="1"></label>
+<label>Głębokość na stronę [mm]<input id="joinDepth" type="number" value="15" min="1"></label>
+<label>Luz promieniowy [mm]<input id="joinClearance" type="number" value=".5" min="0" step=".1"></label>
+<label>Min. ścianka [mm]<input id="joinWall" type="number" value="4" min="1"></label>
+</div><button id="exportParts" disabled>Podziel oryginał i pobierz ZIP z STL</button>
+<p id="partsStatus" class="muted">Gniazda mogą wymagać wiercenia. Współrzędne części zachowują układ montażowy.</p></details>
+<details class="panel"><summary>Eksport CNC / walidacja maszyny</summary>
+<p class="muted">Wymagany rzeczywisty profil osi, limity, posuwy, kalibracja i potwierdzona obsługa G93. Symulator nie łączy się z maszyną. Grzanie wyłącznie ręcznie.</p>
+<button id="export" disabled>Eksport pełnej trajektorii JSON</button>
+<button id="profileTemplate">Szablon profilu bieżącej maszyny</button>
+<label>Profil maszyny JSON<textarea id="machineProfile" rows="9" spellcheck="false"></textarea></label>
+<button id="dryRun" disabled>Eksport G-code do próby na zimno</button>
+<label>Identyfikator konkretnej trajektorii<input id="fingerprint" readonly></label>
+<label>Wpisz identyfikator po fizycznej próbie na zimno<input id="approval" placeholder="SHA-256 z raportu próby"></label>
+<label class="check"><input id="physicalCheck" type="checkbox"> Potwierdzam rzeczywistą próbę, limity, kierunki osi, napięcie drutu, mocowanie, osłony, odciąg i ręczne sterowanie grzaniem.</label>
+<button id="production" disabled>Eksport G-code zatwierdzonego przez operatora</button>
+<p id="gcodeStatus" class="muted"></p></details></div>
+</section></main>
+<script type="module" src="./src/app.js"></script>
+</body></html>
