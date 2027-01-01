@@ -1,9 +1,9 @@
 // Geometric hot-wire process model. Units: mm, radians, seconds.
 // All cuts are complete ruled surfaces swept by a straight, tensioned wire.
 // The target is never directly subtracted from the stock.
-export function makeGrid(size, pitch) {
+export function makeGrid(size, pitch, counts = null) {
   if (!Array.isArray(size) || size.length !== 3 || size.some(v=>!Number.isFinite(v)||v<=0) || !Number.isFinite(pitch)||pitch<=0) throw Error("Invalid stock or voxel pitch");
-  const [nx,ny,nz]=size.map(v=>Math.max(1,Math.ceil(v/pitch)));
+  const [nx,ny,nz]=counts||size.map(v=>Math.max(1,Math.ceil(v/pitch-1e-10)));
   const n=nx*ny*nz;
   if(n>650000) throw Error("Grid exceeds 650,000 cells. Increase voxel pitch.");
   const [dx,dy,dz]=size.map((v,i)=>v/[nx,ny,nz][i]);
@@ -43,7 +43,7 @@ export function buildCandidate(g,target,s,angle,m=0,k=0){
   const r=s.kerf/2;
   const hv=(g.dz+Math.abs(k)*(Math.abs(c)*g.dx+Math.abs(d)*g.dy))/2+r*Math.hypot(1,k);
   const vv=(Math.abs(vx)*g.dx+Math.abs(vy)*g.dy)/2+r*Math.hypot(1,m);
-  const lo=-Math.abs(k)*ax-2*g.pitch,hi=g.size[2]+Math.abs(k)*ax+2*g.pitch;
+  const lo=-Math.abs(k)*ax-2*g.pitch,hi=g.size[2]+Math.abs(k)*Math.hypot(g.size[0],g.size[1])/2+2*g.pitch;
   if(ax+g.pitch>=s.span/2||lo-Math.abs(k)*s.span/2 < -s.clearance+r||hi+Math.abs(k)*s.span/2+s.clearance>s.travelZ-r) return null;
   const step=(hi-lo)/Math.ceil((hi-lo)/g.pitch), b=new Float64Array(Math.round((hi-lo)/step)+1).fill(-vr-vv-g.pitch);
   const p={angle,m,k,c,d,vx,vy,hv,vv,lo,hi,step,b};
@@ -164,16 +164,59 @@ export function splitSuggestions(g,target,stock){
   // Heuristic ranking only: excess near potential seam vs target cross-section.
   // A split must be separately fixtured and replanned before manufacturing.
   for(let axis=0;axis<3;axis++)for(const fraction of [.25,.35,.45,.5,.55,.65,.75]){
-    const pos=(axis===2?0:-dims[axis]/2)+dims[axis]*fraction;
+    const cells=[g.nx,g.ny,g.nz][axis],cutIndex=Math.max(1,Math.min(cells-1,Math.round(cells*fraction)));
+    if(cells<2||out.some(s=>s.axis===axis&&s.cutIndex===cutIndex))continue;
+    const pos=(axis===2?0:-dims[axis]/2)+dims[axis]*cutIndex/cells;
     let a=0,b=0,seam=0,error=0,ea=0,eb=0;
     for(let i=0;i<g.n;i++){
       const v=coords[axis][i]-pos;
-      if(target[i]){if(v<0)a++;else b++;if(Math.abs(v)<=g.pitch*.5)seam++;}
+      if(target[i]){if(v<0)a++;else b++;if(v<0 && Math.abs(v)<=dims[axis]/cells*.51 && target[i+[1,g.nx,g.nx*g.ny][axis]])seam++;}
       if(stock[i]&&!target[i]){if(v<0)ea++;else eb++;if(Math.abs(v)<=dims[axis]*.12)error++;}
     }
     if(Math.min(a,b)<(a+b)*.08||!seam||!error)continue;
-    const area=seam*g.volume/g.pitch;
-    out.push({axis,pos,fraction,seamArea:area,nearExcessCm3:error*g.volume/1000,score:error/(seam+1)*Math.min(a,b)/Math.max(a,b),partTarget:[a,b],partExcess:[ea,eb]});
+    const area=seam*g.volume/(dims[axis]/cells);
+    out.push({axis,pos,cutIndex,fraction:cutIndex/cells,seamArea:area,nearExcessCm3:error*g.volume/1000,score:error/(seam+1)*Math.min(a,b)/Math.max(a,b),partTarget:[a,b],partExcess:[ea,eb]});
   }
   return out.sort((a,b)=>b.score-a.score).slice(0,6);
+}
+
+/** Split along an exact cell boundary and place each seam face on the fixture.
+ * The voxel target is rotated without interpolation. New stock is cropped with
+ * two cells of side/top allowance. This is not a mesh-level split or join design.
+ */
+export function splitTarget(g,target,suggestion){
+  const axis=suggestion.axis,cut=suggestion.cutIndex,counts=[g.nx,g.ny,g.nz],steps=[g.dx,g.dy,g.dz];
+  if(!Number.isInteger(axis)||axis<0||axis>2||!Number.isInteger(cut)||cut<=0||cut>=counts[axis])throw Error("Invalid split");
+  const order=[(axis+1)%3,(axis+2)%3,axis],parts=[];
+  for(const side of [0,1]){
+    const cells=[],min=[Infinity,Infinity,0],max=[-Infinity,-Infinity,-Infinity];
+    for(let i=0;i<g.n;i++)if(target[i]){
+      const a=[i%g.nx,Math.floor(i/g.nx)%g.ny,Math.floor(i/(g.nx*g.ny))];
+      if((a[axis]<cut?0:1)!==side)continue;
+      // Reverse two axes on the low half to maintain a proper rotation.
+      const q=[side?a[order[0]]:counts[order[0]]-1-a[order[0]],a[order[1]],side?a[axis]-cut:cut-1-a[axis]];
+      for(let j=0;j<3;j++){min[j]=Math.min(min[j],q[j]);max[j]=Math.max(max[j],q[j]);}
+      cells.push(q);
+    }
+    if(!cells.length)throw Error("Empty split part");
+    const shape=[max[0]-min[0]+5,max[1]-min[1]+5,max[2]+3],size=shape.map((n,j)=>n*steps[order[j]]);
+    const part=makeGrid(size,g.pitch,shape),mask=new Uint8Array(part.n);
+    for(const [x,y,z] of cells)mask[(z*part.ny+y-min[1]+2)*part.nx+x-min[0]+2]=1;
+    parts.push({grid:part,target:mask});
+  }
+  return parts;
+}
+export function validateSplit(g,target,settings,mode,suggestion,onProgress=()=>{}){
+  const parts=splitTarget(g,target,suggestion),summary=[];
+  for(let i=0;i<parts.length;i++){
+    const {grid,target}=parts[i];
+    try{
+      const r=plan(grid,target,settings,mode,p=>onProgress((i+p)/2));
+      summary.push({size:grid.size,metrics:r.metrics,seconds:r.seconds,passes:r.passes.length,loose:r.loose});
+    }catch(e){summary.push({size:grid.size,error:e.message});}
+  }
+  onProgress(1);
+  const feasible=summary.every(p=>!p.error&&!p.loose&&p.metrics?.missing===0);
+  return {parts:summary,feasible,excessCm3:summary.every(p=>p.metrics)?summary.reduce((n,p)=>n+p.metrics.excessCm3,0):null,
+    seconds:summary.every(p=>p.metrics)?summary.reduce((n,p)=>n+p.seconds,0):null};
 }
