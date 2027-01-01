@@ -20,7 +20,7 @@ const world=new THREE.Group(),rotor=new THREE.Group(),machine=new THREE.Group();
 const matStock=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.8,transparent:true,opacity:.32,depthWrite:false});
 const matTarget=new THREE.MeshBasicMaterial({color:0x45b2ff,transparent:true,opacity:.34,depthTest:false,depthWrite:false,side:THREE.DoubleSide});
 const wire=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3()]),new THREE.LineBasicMaterial({color:0xff9a52,depthTest:false}));wire.renderOrder=10;machine.add(wire);wire.visible=false;
-let raw=null,source=null,stockMesh=null,splitMesh=null,grid=null,target=null,settings=null,results=null,worker=null,playing=false,busy=false,dirty=false,frameTime=0,lastDraw=0,lastT=0,modelName='Krasnal demonstracyjny';
+let selectedSplit=null,raw=null,source=null,stockMesh=null,splitMesh=null,grid=null,target=null,settings=null,results=null,worker=null,playing=false,busy=false,dirty=false,frameTime=0,lastDraw=0,lastT=0,modelName='Krasnal demonstracyjny';
 const settingsNow=()=>normalizeSettings(Object.fromEntries(Object.keys(defaults).map(k=>[k,number(k)])));
 function resize(){
   const w=$('canvas').clientWidth,h=$('canvas').clientHeight;if(!w||!h)return;
@@ -33,7 +33,7 @@ function resetCamera(){
 }
 function dispose(obj,material=false){if(!obj)return;obj.removeFromParent();obj.geometry?.dispose();if(material)obj.material?.dispose();}
 function clearResults(){
-  playing=false;results=null;wire.visible=false;
+  playing=false;results=null;wire.visible=false;selectedSplit=null;$('validateSplit').disabled=true;$('splitReport').textContent='';
   for(const id of ['play','pause','reset','timeline','export'])$(id).disabled=true;
   $('timeline').value=0;$('comparison').textContent='Uruchom obliczenia, aby porównać obie kinematyki.';$('splits').textContent='Brak wyników.';$('passInfo').textContent='Brak ścieżki.';
   dispose(splitMesh,true);splitMesh=null;rotor.rotation.z=0;
@@ -155,7 +155,7 @@ async function voxelize(){
   if(odd)throw Error('Niespójne przekroje siatki ('+odd+'). Napraw STL do zamkniętej, nieprzecinającej się bryły.');
   return t;
 }
-function setBusy(on){busy=on;for(const id of ['solve','preview','file','demo'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('.fields input,.fields select'))e.disabled=on;}
+function setBusy(on){busy=on;$('mode').disabled=on;$('validateSplit').disabled=on||!selectedSplit;for(const id of ['solve','preview','file','demo'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('.fields input,.fields select'))e.disabled=on;}
 async function solve(){
   try{
     prepare();setBusy(true);$('progress').value=0;
@@ -188,7 +188,7 @@ function showResults(){
 }
 function active(){return results?.[$('mode').value];}
 function selectMode(){
-  playing=false;const r=active();if(!r)return;
+  playing=false;selectedSplit=null;$('validateSplit').disabled=true;$('splitReport').textContent='';const r=active();if(!r)return;
   for(const id of ['play','pause','reset','timeline'])$(id).disabled=!r.passes.length;
   $('export').disabled=false;$('timeline').value=0;lastT=0;dispose(splitMesh,true);splitMesh=null;
   $('splits').replaceChildren();
@@ -200,6 +200,7 @@ function selectMode(){
   updateFrame();
 }
 function showSplit(s){
+  selectedSplit=s;$('validateSplit').disabled=busy;$('splitReport').textContent='';
   dispose(splitMesh,true);
   const dims=grid.size.filter((_,i)=>i!==s.axis),geo=new THREE.PlaneGeometry(...dims);
   splitMesh=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0xffb55b,side:THREE.DoubleSide,transparent:true,opacity:.45,depthTest:false,depthWrite:false}));
@@ -242,6 +243,24 @@ $('pause').onclick=()=>{playing=false;};$('reset').onclick=()=>{playing=false;$(
 $('timeline').oninput=()=>{playing=false;updateFrame();};
 for(const id of ['ghost','transparent','errors'])$(id).onchange=updateFrame;
 $('export').onclick=exportPlan;
+$('validateSplit').onclick=()=>{
+  if(!selectedSplit||busy||!active())return;
+  playing=false;setBusy(true);$('progress').value=0;
+  $('splitReport').textContent='Obliczanie osobnych zamocowań i ścieżek obu części...';
+  worker=new Worker(new URL('./planner.worker.js',import.meta.url),{type:'module'});
+  worker.onmessage=({data})=>{
+    if(data.type==='progress'){$('progress').value=data.value;status('Obliczanie podziału: '+Math.round(data.value*100)+'%');}
+    if(data.type==='error'){status(data.message);finish();}
+    if(data.type==='splitResult'){
+      const r=data.result,lines=r.parts.map((p,i)=>'Część '+(i+1)+': '+p.size.map(v=>v.toFixed(1)).join(' × ')+' mm; '+(p.error||p.metrics.excessCm3.toFixed(1)+' cm³ naddatku, '+p.passes+' przejść'+(p.loose?' (wymaga podpory)':'')));
+      if(r.excessCm3!==null)lines.push('Łączny naddatek: '+r.excessCm3.toFixed(1)+' cm³; bez podziału: '+active().metrics.excessCm3.toFixed(1)+' cm³.');
+      lines.push(r.feasible?'Obie części zachowane w modelu geometrycznym. Sprawdź mocowanie i montaż.':'Nie potwierdzono wykonalności obu części.');
+      $('splitReport').textContent=lines.join(' | ');status('Zakończono obliczenia podziału.');finish();
+    }
+  };
+  worker.onerror=e=>{status(e.message||'Błąd workera');finish();};
+  worker.postMessage({grid,target,settings,split:selectedSplit,mode:$('mode').value});
+};
 for(const el of document.querySelectorAll('.fields input,.fields select'))el.addEventListener('change',invalidate);
 function animate(now){
   requestAnimationFrame(animate);controls.update();
