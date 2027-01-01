@@ -15,11 +15,11 @@ export function makeGrid(size, pitch, counts = null) {
 }
 export function filled(n){return new Uint8Array(n).fill(1);}
 const count=a=>a.reduce((s,v)=>s+v,0);
-export const defaults={span:600,travelY:750,travelZ:850,clearance:100,fixtureRadius:12,kerf:1.5,safety:.5,feed:180,retract:600,rotationSpeed:15,angleStep:15,maxPasses:36,refinementPasses:8,continuousSweep:25,independentSlope:.35,independentTilt:.12};
+export const defaults={span:600,travelY:750,travelZ:850,clearance:100,fixtureRadius:12,kerf:1.5,safety:.5,feed:180,retract:600,rotationSpeed:15,angleStep:15,maxPasses:36,refinementPasses:8,pocketPasses:12,continuousSweep:25,independentSlope:.35,independentTilt:.12};
 export function normalizeSettings(s={}){
   const o={...defaults,...s};
   for(const key of Object.keys(defaults)) if(!Number.isFinite(o[key])||o[key]<0) throw Error("Invalid setting: "+key);
-  if(o.span<=0||o.travelY<=0||o.travelZ<=0||o.feed<=0||o.retract<=0||o.rotationSpeed<=0||o.angleStep<5||o.angleStep>180||o.maxPasses<1||o.maxPasses>96||o.refinementPasses>24||o.continuousSweep>90) throw Error("Invalid machine limits or pass budget");
+  if(o.span<=0||o.travelY<=0||o.travelZ<=0||o.feed<=0||o.retract<=0||o.rotationSpeed<=0||o.angleStep<5||o.angleStep>180||o.maxPasses<1||o.maxPasses>96||o.refinementPasses>24||!Number.isInteger(o.pocketPasses)||o.pocketPasses>64||o.continuousSweep>90) throw Error("Invalid machine limits or pass budget");
   return o;
 }
 export function profileAt(p,h){
