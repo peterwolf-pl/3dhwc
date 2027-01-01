@@ -5,19 +5,20 @@ export function motionPlan(result,s,stockSize){
   if(!result?.passes.length||result.loose||result.metrics.missing)throw Error('No supported, target-safe geometric plan.');
   const park=s.travelZ-s.clearance-s.kerf/2-1,R=Math.hypot(stockSize[0],stockSize[1])/2;
   if(park<stockSize[2]+s.kerf+s.safety)throw Error('Insufficient clearance for safe indexing.');
-  const blocks=[];let current=null;
+  const blocks=[];let current=null,passIndex=0,progress=0;
   const add=(q,kind)=>{
     if(!q.every(Number.isFinite))throw Error('Non-finite motion.');
     if(Math.max(Math.abs(q[0]),Math.abs(q[2]))>s.travelY/2-s.kerf/2+1e-6||Math.min(q[1],q[3])<-s.clearance+s.kerf/2-1e-6||Math.max(q[1],q[3])>s.travelZ-s.clearance-s.kerf/2+1e-6)throw Error('Path outside simulated axis limits.');
     if(result.mode==='sync'&&(Math.abs(q[0]-q[2])>1e-5||Math.abs(q[1]-q[3])>1e-5))throw Error('Independent move in synchronized program.');
-    if(!current){current=q.slice();blocks.push({kind:'start',q:current});return;}
+    if(!current){current=q.slice();blocks.push({kind:'start',q:current,passIndex,cutProgress:progress});return;}
     if(q.every((v,i)=>Math.abs(v-current[i])<1e-8))return;
     const d=Math.max(Math.hypot(q[0]-current[0],q[1]-current[1]),Math.hypot(q[2]-current[2],q[3]-current[3]));
     const a=Math.abs(q[4]-current[4]),feed=kind==='cut'?s.feed:s.retract;
     const seconds=Math.max((d+R*a*rad)/feed*60,a/s.rotationSpeed,.05);
-    current=q.slice();blocks.push({kind,q:current,seconds});
+    current=q.slice();blocks.push({kind,q:current,seconds,passIndex,cutProgress:progress});
   };
   for(let i=0;i<result.passes.length;i++){
+    passIndex=i;progress=0;
     const path=passFrames(result.passes[i],s).map(q=>q.slice());
     const first=path[0],offset=current?360*Math.round((current[4]-first[4])/360):0;
     for(const q of path)q[4]+=offset;
@@ -27,11 +28,11 @@ export function motionPlan(result,s,stockSize){
     const safe=[first[0],park,first[2],park,first[4]];
     if(current)add([current[0],park,current[2],park,current[4]],'park');
     add(safe,'index');add(first,'approach');
-    blocks.push({kind:'pause',message:'PASS '+(i+1)+' - verify stock, fixture, tension and clear area. Set heat manually only for approved cutting.'});
-    for(const q of path.slice(1))add(q,'cut');
+    blocks.push({kind:'pause',passIndex,cutProgress:progress,action:'inspect',message:'PASS '+(i+1)+' - verify stock, fixture, tension and clear area. Set heat manually only for approved cutting.'});
+    for(let j=1;j<path.length;j++){progress=j/(path.length-1);add(path[j],'cut');}
     for(const q of path.slice(0,-1).reverse())add(q,'retrace');
     add(safe,'park');
-    blocks.push({kind:'pause',message:'PASS '+(i+1)+' - disable heat, verify safe temperature, clear offcuts, inspect support.'});
+    blocks.push({kind:'pause',passIndex,cutProgress:1,action:'clear',message:'PASS '+(i+1)+' - disable heat, verify safe temperature, clear offcuts, inspect support.'});
   }
   return {version:2,mode:result.mode,coordinateSystem:'YL/ZL/YR/ZR mm relative to stock bottom; A degrees',stockSize,settings:s,blocks};
 }
