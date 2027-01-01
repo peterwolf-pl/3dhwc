@@ -15,11 +15,11 @@ export function makeGrid(size, pitch, counts = null) {
 }
 export function filled(n){return new Uint8Array(n).fill(1);}
 const count=a=>a.reduce((s,v)=>s+v,0);
-export const defaults={span:600,travelY:750,travelZ:850,clearance:100,fixtureRadius:12,kerf:1.5,safety:.5,feed:180,retract:600,rotationSpeed:15,angleStep:30,maxPasses:12,independentSlope:.35,independentTilt:.12};
+export const defaults={span:600,travelY:750,travelZ:850,clearance:100,fixtureRadius:12,kerf:1.5,safety:.5,feed:180,retract:600,rotationSpeed:15,angleStep:15,maxPasses:36,refinementPasses:8,continuousSweep:25,independentSlope:.35,independentTilt:.12};
 export function normalizeSettings(s={}){
   const o={...defaults,...s};
   for(const key of Object.keys(defaults)) if(!Number.isFinite(o[key])||o[key]<0) throw Error("Invalid setting: "+key);
-  if(o.span<=0||o.travelY<=0||o.travelZ<=0||o.feed<=0||o.retract<=0||o.rotationSpeed<=0||o.angleStep<10||o.angleStep>180||o.maxPasses<1||o.maxPasses>36) throw Error("Invalid machine limits or pass budget");
+  if(o.span<=0||o.travelY<=0||o.travelZ<=0||o.feed<=0||o.retract<=0||o.rotationSpeed<=0||o.angleStep<5||o.angleStep>180||o.maxPasses<1||o.maxPasses>96||o.refinementPasses>24||o.continuousSweep>90) throw Error("Invalid machine limits or pass budget");
   return o;
 }
 export function profileAt(p,h){
@@ -47,7 +47,7 @@ export function buildCandidate(g,target,s,angle,m=0,k=0){
   if(ax+g.pitch>=s.span/2||lo-Math.abs(k)*s.span/2 < -s.clearance+r||hi+Math.abs(k)*s.span/2+s.clearance>s.travelZ-r) return null;
   const step=(hi-lo)/Math.ceil((hi-lo)/g.pitch), b=new Float64Array(Math.round((hi-lo)/step)+1).fill(-vr-vv-g.pitch);
   const p={angle,m,k,c,d,vx,vy,hv,vv,lo,hi,step,b};
-  for(let i=0;i<g.n;i++) if(target[i]){
+  for(const i of (s.targetIndices||target.keys())) if(target[i]){
     const x=c*g.x[i]-d*g.y[i], h=g.z[i]-k*x, v=vx*g.x[i]+vy*g.y[i];
     raise(p,h-hv,h+hv,v+vv+s.safety+1e-5);
   }
@@ -122,6 +122,7 @@ export function metrics(g,target,stock){
 }
 export function plan(g,target,settings,mode="sync",onProgress=()=>{}){
   const s=normalizeSettings(settings);
+  s.targetIndices=Int32Array.from(target.keys()).filter(i=>target[i]);
   if(target.length!==g.n||!count(target))throw Error("Target has no occupied cells. Check STL and resolution.");
   if(Math.hypot(g.size[0],g.size[1])+2*g.pitch>=s.span)throw Error("Stock diagonal exceeds wire span.");
   const candidates=[], slopes=mode==="independent"?[0,-s.independentSlope,s.independentSlope]:[0],tilts=mode==="independent"?[0,-s.independentTilt,s.independentTilt]:[0];
@@ -137,14 +138,14 @@ export function plan(g,target,settings,mode="sync",onProgress=()=>{}){
     const stride=Math.max(1,Math.floor(g.n/22000));
     const ranked=candidates.map(p=>({p,score:estimate(g,target,stock,p,stride)})).sort((a,b)=>b.score-a.score);
     let winner=null;
-    for(const {p,score} of ranked.slice(0,12)){
+    for(const {p,score} of ranked.slice(0,20)){
       if(score<=0)break;
       const r=simulatePass(g,target,stock,s,p);
       if(!r)continue;
       const gain=r.cut.length+r.offcuts.length;
-      if(gain>0&&(!winner||gain>winner.gain))winner={p,r,gain};
+      if(gain>0&&!r.looseTargetComponents&&(!winner||gain>winner.gain))winner={p,r,gain};
       // Limit expensive exact evaluation to a small shortlist.
-      if(winner&&winner.gain>=score*stride*.9)break;
+      if(winner&&winner.gain>=score*stride*1.25)break;
     }
     if(!winner)break;
     const {p,r}=winner; candidates.splice(candidates.indexOf(p),1);
