@@ -110,30 +110,27 @@ function smoothPass(g,target,s,p,mode,sign){
  * protected target. BFS from above and below supplies real entry/exit paths,
  * including lateral motion into open undercuts. No virtual tool teleport. */
 export function channelPath(g,target,stock,s,p){
-  const step=g.pitch*.8,span=s.span/2;
+  const step=g.pitch*.5,span=s.span/2;
   const vmin=-s.travelY/2+Math.abs(p.m)*span+s.kerf/2+s.safety,
     vmax=s.travelY/2-Math.abs(p.m)*span-s.kerf/2-s.safety;
   const hmin=p.lo,hmax=p.hi,nv=Math.floor((vmax-vmin)/step)+1,nh=Math.floor((hmax-hmin)/step)+1,N=nv*nh;
   if(nv<3||nh<3||N>100000)return null;
-  const blocked=new Uint8Array(N),gain=new Uint16Array(N),diff=new Int32Array((nv+1)*(nh+1)),stride=nv+1;
-  const rect=(h,v,dh,dv)=>{
+  const blocked=new Uint8Array(N),gain=new Uint16Array(N),diff=new Int32Array((nv+1)*(nh+1)),gainDiff=new Int32Array((nv+1)*(nh+1)),stride=nv+1;
+  const rect=(h,v,dh,dv,buffer=diff)=>{
     const x0=Math.max(0,Math.ceil((v-dv-vmin)/step)),x1=Math.min(nv-1,Math.floor((v+dv-vmin)/step)),
       y0=Math.max(0,Math.ceil((h-dh-hmin)/step)),y1=Math.min(nh-1,Math.floor((h+dh-hmin)/step));
     if(x0>x1||y0>y1)return;
-    diff[y0*stride+x0]++;diff[y0*stride+x1+1]--;diff[(y1+1)*stride+x0]--;diff[(y1+1)*stride+x1+1]++;
+    buffer[y0*stride+x0]++;buffer[y0*stride+x1+1]--;buffer[(y1+1)*stride+x0]--;buffer[(y1+1)*stride+x1+1]++;
   };
   const pad=step*.65+s.safety;
   for(let i=0;i<g.n;i++)if(stock[i]){
     const h=g.z[i]-p.k*(p.c*g.x[i]-p.d*g.y[i]),v=p.vx*g.x[i]+p.vy*g.y[i];
     if(target[i])rect(h,v,p.hv+pad,p.vv+pad);
-    else{
-      const x=Math.round((v-vmin)/step),y=Math.round((h-hmin)/step);
-      if(x>=0&&x<nv&&y>=0&&y<nh){const j=y*nv+x;gain[j]=Math.min(65535,gain[j]+1);}
-    }
+    else rect(h,v,p.hv,p.vv,gainDiff);
   }
   rect(-s.clearance/2,0,s.clearance/2+Math.abs(p.k)*s.fixtureRadius+pad,s.fixtureRadius*Math.hypot(1,p.m)+pad);
   for(let y=0;y<nh;y++)for(let x=0;x<nv;x++){
-    const j=y*stride+x;diff[j]+=(x?diff[j-1]:0)+(y?diff[j-stride]:0)-(x&&y?diff[j-stride-1]:0);blocked[y*nv+x]=diff[j]>0;
+    const j=y*stride+x;diff[j]+=(x?diff[j-1]:0)+(y?diff[j-stride]:0)-(x&&y?diff[j-stride-1]:0);blocked[y*nv+x]=diff[j]>0;gainDiff[j]+=(x?gainDiff[j-1]:0)+(y?gainDiff[j-stride]:0)-(x&&y?gainDiff[j-stride-1]:0);gain[y*nv+x]=Math.min(65535,gainDiff[j]);
   }
   function bfs(row){
     const prev=new Int32Array(N).fill(-2),dist=new Uint16Array(N),queue=new Int32Array(N);let head=0,tail=0;
@@ -180,7 +177,7 @@ export function refine(g,target,base,settings,onProgress=()=>{}){
   }
   // Alternate a continuously interpolated cutting pass and an open-channel
   // search. Bounded budget; stop only after several distinct failed attempts.
-  const tries=Math.max(6,s.refinementPasses*3);let failures=0;
+  const tries=Math.max(8,s.refinementPasses*3);let failures=0;
   for(let n=0;n<tries&&continuous+channels<s.refinementPasses&&failures<8;n++){
     onProgress(n/tries);
     let winner=null;
