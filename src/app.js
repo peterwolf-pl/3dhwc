@@ -3,6 +3,9 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {STLLoader} from 'three/addons/loaders/STLLoader.js';
 import {OBJLoader} from 'three/addons/loaders/OBJLoader.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {passFrames,interpolate} from './refinement.js';
+import {makeMeshParts} from './mesh-parts.js';
+import {motionPlan,machineTemplate,planFingerprint,generateGcode} from './gcode.js';
 import {makeGrid,filled,defaults,normalizeSettings,wireAt} from './core.js';
 
 const $=id=>document.getElementById(id);
@@ -33,8 +36,8 @@ function resetCamera(){
 }
 function dispose(obj,material=false){if(!obj)return;obj.removeFromParent();obj.geometry?.dispose();if(material)obj.material?.dispose();}
 function clearResults(){
-  playing=false;results=null;wire.visible=false;selectedSplit=null;$('validateSplit').disabled=true;$('splitReport').textContent='';
-  for(const id of ['play','pause','reset','timeline','export'])$(id).disabled=true;
+  playing=false;results=null;wire.visible=false;selectedSplit=null;$('validateSplit').disabled=true;$('autoSplit').disabled=true;$('exportParts').disabled=true;invalidateApproval();$('splitReport').textContent='';
+  for(const id of ['play','pause','reset','timeline','export','dryRun','production'])$(id).disabled=true;
   $('timeline').value=0;$('comparison').textContent='Uruchom obliczenia, aby porównać obie kinematyki.';$('splits').textContent='Brak wyników.';$('passInfo').textContent='Brak ścieżki.';
   dispose(splitMesh,true);splitMesh=null;rotor.rotation.z=0;
 }
@@ -155,7 +158,7 @@ async function voxelize(){
   if(odd)throw Error('Niespójne przekroje siatki ('+odd+'). Napraw STL do zamkniętej, nieprzecinającej się bryły.');
   return t;
 }
-function setBusy(on){busy=on;$('mode').disabled=on;$('validateSplit').disabled=on||!selectedSplit;for(const id of ['solve','preview','file','demo'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('.fields input,.fields select'))e.disabled=on;}
+function setBusy(on){busy=on;$('mode').disabled=on;$('validateSplit').disabled=on||!selectedSplit;for(const id of ['solve','preview','file','demo'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('#controls .fields input,#controls .fields select'))e.disabled=on;$('autoSplit').disabled=on||!active()?.splits.length;$('exportParts').disabled=on||!selectedSplit;$('dryRun').disabled=on||!active()?.passes.length;refreshApproval();}
 async function solve(){
   try{
     prepare();setBusy(true);$('progress').value=0;
@@ -179,6 +182,9 @@ function showResults(){
     ['Zachowane voxele celu',fmt(a.metrics.retentionPercent,2)+'%',fmt(b.metrics.retentionPercent,2)+'%'],
     ['Usunięty materiał',fmt(a.metrics.removedPercent,1)+'%',fmt(b.metrics.removedPercent,1)+'%'],
     ['Przejścia',a.passes.length,b.passes.length],
+    ['Przejścia z ciągłym obrotem',a.refinement?.continuous||0,b.refinement?.continuous||0],
+    ['Cięcia w dostępnych wnękach',a.refinement?.channels||0,b.refinement?.channels||0],
+    ['Dodatkowo usunięty naddatek [cm³]',fmt(a.refinement?.gainCm3||0,1),fmt(b.refinement?.gainCm3||0,1)],
     ['Szac. czas ruchów [min]',fmt(a.seconds/60,1),fmt(b.seconds/60,1)],
     ['Poluzowanie celu',a.loose?'WYMAGA PODPORY':'Nie wykryto',b.loose?'WYMAGA PODPORY':'Nie wykryto']
   ];
@@ -190,7 +196,7 @@ function active(){return results?.[$('mode').value];}
 function selectMode(){
   playing=false;selectedSplit=null;$('validateSplit').disabled=true;$('splitReport').textContent='';const r=active();if(!r)return;
   for(const id of ['play','pause','reset','timeline'])$(id).disabled=!r.passes.length;
-  $('export').disabled=false;$('timeline').value=0;lastT=0;dispose(splitMesh,true);splitMesh=null;
+  $('export').disabled=false;$('dryRun').disabled=!r.passes.length;$('autoSplit').disabled=!r.splits.length;$('timeline').value=0;lastT=0;dispose(splitMesh,true);splitMesh=null;
   $('splits').replaceChildren();
   if(!r.splits.length)$('splits').textContent='Brak sensownych płaszczyzn według bieżącej heurystyki.';
   for(const [i,s] of r.splits.entries()){
@@ -200,7 +206,7 @@ function selectMode(){
   updateFrame();
 }
 function showSplit(s){
-  selectedSplit=s;$('validateSplit').disabled=busy;$('splitReport').textContent='';
+  selectedSplit=s;$('validateSplit').disabled=busy;$('exportParts').disabled=busy;$('splitReport').textContent='';
   dispose(splitMesh,true);
   const dims=grid.size.filter((_,i)=>i!==s.axis),geo=new THREE.PlaneGeometry(...dims);
   splitMesh=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0xffb55b,side:THREE.DoubleSide,transparent:true,opacity:.45,depthTest:false,depthWrite:false}));
@@ -217,20 +223,95 @@ function updateFrame(){
   if(!grid)return;const r=active();if(!r?.passes.length){drawStock(r?.stock||filled(grid.n));wire.visible=false;return;}
   const t=Number($('timeline').value),n=r.passes.length,u=Math.min(n-.000001,t*n),index=Math.floor(u),fraction=t>=1?1:u-index,pass=r.passes[index],p=pass.p,stock=filled(grid.n);
   for(let j=0;j<index;j++){for(const i of r.passes[j].cut)stock[i]=0;for(const i of r.passes[j].offcuts)stock[i]=0;}
-  const cutting=fraction<.8,h=cutting?p.hi-(p.hi-p.lo)*fraction/.8:p.lo+(p.hi-p.lo)*(fraction-.8)/.2;
-  for(let j=0;j<pass.cut.length;j++)if(!cutting||pass.cutH[j]>=h)stock[pass.cut[j]]=0;
-  if(!cutting)for(const i of pass.offcuts)stock[i]=0;
-  rotor.rotation.z=p.angle;const points=wireAt(p,h,settings.span),pos=wire.geometry.attributes.position;
+  const cutting=fraction<.8,tCut=cutting?fraction/.8:1-(fraction-.8)/.2;
+  const frames=passFrames(pass,settings),uFrame=tCut*(frames.length-1),jFrame=Math.min(frames.length-2,Math.floor(uFrame));
+  const q=interpolate(frames[jFrame],frames[jFrame+1],uFrame-jFrame);
+  if(pass.cutAt){
+    for(let j=0;j<pass.cut.length;j++)if(!cutting||pass.cutAt[j]<=tCut)stock[pass.cut[j]]=0;
+  }else{
+    const h=p.hi-(p.hi-p.lo)*tCut;
+    for(let j=0;j<pass.cut.length;j++)if(!cutting||pass.cutH[j]>=h)stock[pass.cut[j]]=0;
+  }
+  if(fraction>=1||!cutting)for(const i of pass.offcuts)stock[i]=0;
+  rotor.rotation.z=q[4]*Math.PI/180;
+  const points=[[-settings.span/2,q[0],q[1]],[settings.span/2,q[2],q[3]]],pos=wire.geometry.attributes.position;
   points.forEach((v,i)=>pos.setXYZ(i,...v));pos.needsUpdate=true;wire.geometry.computeBoundingSphere();wire.visible=true;
   drawStock(stock);
-  $('passInfo').textContent='Przejście '+(index+1)+'/'+n+' | Stół '+(p.angle*180/Math.PI).toFixed(0)+'° | '+(cutting?'Cięcie':'Usunięcie odpadów / odwrót')+' | YL/ZL '+points[0].slice(1).map(v=>v.toFixed(1)).join(' / ')+' | YR/ZR '+points[1].slice(1).map(v=>v.toFixed(1)).join(' / ');
+  const type=pass.kind==='continuous'?'Ciągły obrót i interpolacja osi':pass.kind==='channel'?'Dostępna wnęka':'Cięcie indeksowane';
+  $('passInfo').textContent='Przejście '+(index+1)+'/'+n+' | '+type+' | Stół '+q[4].toFixed(1)+'° | '+(cutting?'Cięcie':'Odwrót / usunięcie odpadów')+' | YL/ZL '+q.slice(0,2).map(v=>v.toFixed(1)).join(' / ')+' | YR/ZR '+q.slice(2,4).map(v=>v.toFixed(1)).join(' / ');
+}
+function download(name,data,type='application/octet-stream'){
+  const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
 function exportPlan(){
   const r=active();if(!r)return;
-  const data={warning:'SIMULATION ONLY. Not executable CNC code. Indexed table and manual offcut handling; calibration required.',units:'mm',mode:r.mode,stock:grid.size,pitch:grid.pitch,settings,metrics:r.metrics,estimatedMotionSeconds:r.seconds,requiresSupport:r.loose,
-    passes:r.passes.map(({p,length,looseTargetComponents})=>({tableDegrees:p.angle*180/Math.PI,travelLength:length,looseTargetComponents,points:Array.from(p.b,(_,j)=>{const [l,r]=wireAt(p,p.hi-j*p.step,settings.span);return {YL:l[1],ZL:l[2]+settings.clearance,YR:r[1],ZR:r[2]+settings.clearance};})})),splitSuggestions:r.splits};
-  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='3dhwc-'+r.mode+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  try{
+    const motion=motionPlan(r,settings,grid.size);
+    const data={warning:'GEOMETRIC SIMULATION ONLY. Verify on real hardware before producing G-code.',...motion,metrics:r.metrics,estimatedMotionSeconds:motion.blocks.reduce((n,b)=>n+(b.seconds||0),0),splitSuggestions:r.splits,refinement:r.refinement};
+    download('3dhwc-'+r.mode+'.json',JSON.stringify(data,null,2),'application/json');
+  }catch(e){$('gcodeStatus').textContent=e.message;}
 }
+function invalidateApproval(){
+  $('fingerprint').value='';$('approval').value='';$('physicalCheck').checked=false;
+  $('production').disabled=true;$('gcodeStatus').textContent='';
+}
+function refreshApproval(){
+  $('production').disabled=busy||!active()?.passes.length||!$('physicalCheck').checked||!$('fingerprint').value||$('approval').value.trim()!==$('fingerprint').value;
+}
+function currentProgram(){
+  if(!active()||!grid)throw Error('Najpierw oblicz plan.');
+  return {motion:motionPlan(active(),settings,grid.size),profile:JSON.parse($('machineProfile').value)};
+}
+$('profileTemplate').onclick=()=>{
+  $('machineProfile').value=JSON.stringify(machineTemplate($('mode').value),null,2);invalidateApproval();
+};
+$('machineProfile').oninput=invalidateApproval;$('approval').oninput=refreshApproval;$('physicalCheck').onchange=refreshApproval;
+$('dryRun').onclick=async()=>{
+  try{
+    const {motion,profile}=currentProgram(),id=await planFingerprint(motion,profile);
+    invalidateApproval();$('fingerprint').value=id;
+    download('3dhwc-dry-run-'+id.slice(0,12)+'.nc',generateGcode(motion,profile,{dryRun:true,fingerprint:id}),'text/plain');
+    $('gcodeStatus').textContent='Próba na zimno: fizycznie odłącz grzanie, zweryfikuj pozycję początkową, limity, kolizje i każdy ruch na rzeczywistej maszynie. Zapisz identyfikator w protokole.';
+  }catch(e){invalidateApproval();$('gcodeStatus').textContent=e.message;}
+};
+$('production').onclick=async()=>{
+  try{
+    const {motion,profile}=currentProgram(),id=await planFingerprint(motion,profile);
+    if(!$('physicalCheck').checked||id!==$('fingerprint').value||id!==$('approval').value.trim())throw Error('Brak potwierdzenia aktualnej trajektorii i profilu.');
+    download('3dhwc-approved-'+id.slice(0,12)+'.nc',generateGcode(motion,profile,{dryRun:false,approval:$('approval').value,fingerprint:id}),'text/plain');
+    $('gcodeStatus').textContent='Eksport z potwierdzeniem operatora. Brak automatycznej komunikacji ze sterownikiem i niezależnej certyfikacji bezpieczeństwa.';
+  }catch(e){invalidateApproval();$('gcodeStatus').textContent=e.message;}
+};
+// Store-only ZIP with CRC32; one archive avoids multiple browser downloads.
+function zipFiles(files){
+  const encoder=new TextEncoder(),chunks=[],central=[];let offset=0,centralSize=0;
+  function crc32(a){let crc=-1;for(const byte of a){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^-1)>>>0;}
+  for(const file of files){
+    const name=encoder.encode(file.name),data=file.buffer instanceof ArrayBuffer?new Uint8Array(file.buffer):file.buffer,crc=crc32(data);
+    const head=new Uint8Array(30+name.length),h=new DataView(head.buffer);
+    h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint32(14,crc,true);h.setUint32(18,data.length,true);h.setUint32(22,data.length,true);h.setUint16(26,name.length,true);head.set(name,30);
+    const dir=new Uint8Array(46+name.length),d=new DataView(dir.buffer);
+    d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);d.setUint16(6,20,true);d.setUint32(16,crc,true);d.setUint32(20,data.length,true);d.setUint32(24,data.length,true);d.setUint16(28,name.length,true);d.setUint32(42,offset,true);dir.set(name,46);
+    chunks.push(head,data);central.push(dir);offset+=head.length+data.length;centralSize+=dir.length;
+  }
+  const end=new Uint8Array(22),e=new DataView(end.buffer);
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,centralSize,true);e.setUint32(16,offset,true);
+  return new Blob([...chunks,...central,end],{type:'application/zip'});
+}
+$('autoSplit').onclick=()=>{if(active()?.splits.length)showSplit(active().splits[0]);};
+$('exportParts').onclick=async()=>{
+  if(!selectedSplit||!source||!target||busy)return;
+  const split=selectedSplit,geometry=source.geometry.clone();
+  const options={mode:$('joinMode').value,count:number('joinCount'),diameter:number('joinDiameter'),depth:number('joinDepth'),clearance:number('joinClearance'),wall:number('joinWall')};
+  setBusy(true);$('cancel').disabled=true;$('partsStatus').textContent='Podział siatki i sprawdzanie objętości połączeń...';
+  try{
+    const {files,manifest}=await makeMeshParts(geometry,grid,target,split,options);
+    files.push({name:'assembly.json',buffer:new TextEncoder().encode(JSON.stringify(manifest,null,2))});
+    download('3dhwc-parts.zip',zipFiles(files),'application/zip');
+    $('partsStatus').textContent='Eksport: '+files.length+' plików; połączenia '+manifest.producedJoints+'/'+manifest.requestedJoints+'. Gniazda lub trzpienie mogą wymagać dodatkowej obróbki.';
+  }catch(e){$('partsStatus').textContent='Nie można wykonać podziału CSG: '+e.message;}
+  finally{geometry.dispose();finish();}
+};
 function invalidate(){if(busy)return;dirty=true;clearResults();status('Zmieniono parametry. Aktualizuj podgląd lub przelicz.');}
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const geo=await loadFile(f);raw?.dispose();raw=geo;modelName=f.name;prepare();}catch(e){status(e.message);}};
 $('demo').onclick=()=>{raw?.dispose();raw=demo();modelName='Krasnal demonstracyjny';$('up').value='z';try{prepare();}catch(e){status(e.message);}};
@@ -261,7 +342,7 @@ $('validateSplit').onclick=()=>{
   worker.onerror=e=>{status(e.message||'Błąd workera');finish();};
   worker.postMessage({grid,target,settings,split:selectedSplit,mode:$('mode').value});
 };
-for(const el of document.querySelectorAll('.fields input,.fields select'))el.addEventListener('change',invalidate);
+for(const el of document.querySelectorAll('#controls .fields input,#controls .fields select'))el.addEventListener('change',invalidate);
 function animate(now){
   requestAnimationFrame(animate);controls.update();
   if(playing&&active()?.passes.length){
