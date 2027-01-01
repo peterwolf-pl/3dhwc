@@ -36,7 +36,7 @@ function resetCamera(){
 }
 function dispose(obj,material=false){if(!obj)return;obj.removeFromParent();obj.geometry?.dispose();if(material)obj.material?.dispose();}
 function clearResults(){
-  playing=false;results=null;playback=null;wire.visible=false;selectedSplit=null;$('validateSplit').disabled=true;$('autoSplit').disabled=true;$('exportParts').disabled=true;invalidateApproval();$('splitReport').textContent='';
+  playing=false;results=null;playback=null;wire.visible=false;$('continueCut').disabled=true;selectedSplit=null;$('validateSplit').disabled=true;$('autoSplit').disabled=true;$('exportParts').disabled=true;invalidateApproval();$('splitReport').textContent='';
   for(const id of ['play','pause','reset','timeline','export','dryRun','production'])$(id).disabled=true;
   $('timeline').value=0;$('comparison').textContent='Uruchom obliczenia, aby porównać obie kinematyki.';$('splits').textContent='Brak wyników.';$('passInfo').textContent='Brak ścieżki.';
   dispose(splitMesh,true);splitMesh=null;rotor.rotation.z=0;
@@ -158,7 +158,7 @@ async function voxelize(){
   if(odd)throw Error('Niespójne przekroje siatki ('+odd+'). Napraw STL do zamkniętej, nieprzecinającej się bryły.');
   return t;
 }
-function setBusy(on){busy=on;$('mode').disabled=on;$('validateSplit').disabled=on||!selectedSplit;for(const id of ['solve','preview','file','demo','detailPreset'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('#controls .fields input,#controls .fields select'))e.disabled=on;$('autoSplit').disabled=on||!active()?.splits.length;$('exportParts').disabled=on||!selectedSplit;$('dryRun').disabled=on||!active()?.passes.length;refreshApproval();}
+function setBusy(on){busy=on;$('continueCut').disabled=on||!results||!settings?.pocketPasses||!Object.values(results).some(r=>r.metrics.excess>0);$('mode').disabled=on;$('validateSplit').disabled=on||!selectedSplit;for(const id of ['solve','preview','file','demo','detailPreset'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('#controls .fields input,#controls .fields select'))e.disabled=on;$('autoSplit').disabled=on||!active()?.splits.length;$('exportParts').disabled=on||!selectedSplit;$('dryRun').disabled=on||!active()?.passes.length;refreshApproval();}
 async function solve(){
   try{
     prepare();setBusy(true);$('progress').value=0;
@@ -174,6 +174,7 @@ async function solve(){
   }catch(e){status(e.message);finish();}
 }
 function finish(){worker?.terminate();worker=null;setBusy(false);}
+function pocketStop(r){return ({empty:'Brak naddatku w siatce',budget:'Limit przejść - można kontynuować',limits:'Ograniczenia maszyny','no-accepted-candidate':'Nie znaleziono kolejnej ścieżki'})[r.pockets?.stop]||'Nie uruchomiono';}
 function showResults(){
   const a=results.sync,b=results.independent,fmt=(n,d=0)=>n.toLocaleString('pl',{maximumFractionDigits:d});
   const totalTime=r=>{try{return fmt(motionPlan(r,settings,grid.size).blocks.reduce((n,b)=>n+(b.seconds||0),0)/60,1);}catch{return 'Brak bezpiecznej trajektorii';}};
@@ -183,6 +184,10 @@ function showResults(){
     ['Zachowane voxele celu',fmt(a.metrics.retentionPercent,2)+'%',fmt(b.metrics.retentionPercent,2)+'%'],
     ['Usunięty materiał',fmt(a.metrics.removedPercent,1)+'%',fmt(b.metrics.removedPercent,1)+'%'],
     ['Przejścia',a.passes.length,b.passes.length],
+    ['Lokalne cięcia naddatku',a.pockets?.passes||0,b.pockets?.passes||0],
+    ['Naddatek usunięty lokalnie [cm³]',fmt(a.pockets?.gainCm3||0,1),fmt(b.pockets?.gainCm3||0,1)],
+    ['Sprawdzone kierunki lokalne',a.pockets?.scanned||0,b.pockets?.scanned||0],
+    ['Koniec wyszukiwania lokalnego',pocketStop(a),pocketStop(b)],
     ['Przejścia z ciągłym obrotem',a.refinement?.continuous||0,b.refinement?.continuous||0],
     ['Cięcia w dostępnych wnękach',a.refinement?.channels||0,b.refinement?.channels||0],
     ['Dodatkowo usunięty naddatek [cm³]',fmt(a.refinement?.gainCm3||0,1),fmt(b.refinement?.gainCm3||0,1)],
@@ -253,7 +258,7 @@ function updateFrame(renderStock=true){
   rotor.rotation.z=q[4]*Math.PI/180;
   const points=[[-settings.span/2,q[0],q[1]],[settings.span/2,q[2],q[3]]],pos=wire.geometry.attributes.position;
   points.forEach((v,i)=>pos.setXYZ(i,...v));pos.needsUpdate=true;wire.geometry.computeBoundingSphere();wire.visible=true;
-  const type=pass.kind==='continuous'?'Ciągły obrót i interpolacja osi':pass.kind==='channel'?'Dostępna wnęka':'Cięcie indeksowane';
+  const type=pass.kind==='continuous'?'Ciągły obrót i interpolacja osi':pass.kind==='channel'?'Dostępna wnęka':pass.kind==='pocket'?'Lokalne cięcie naddatku':'Cięcie indeksowane';
   const action={cut:'Cięcie',retrace:'Odwrót po ścieżce',park:'Pozycja bezpieczna',index:'Obrót / ustawienie osi',approach:'Dojazd',pause:seg.action==='clear'?'Ręczne usunięcie odpadów':'Kontrola mocowania'}[seg.kind]||seg.kind;
   $('passInfo').textContent='Przejście '+(index+1)+'/'+r.passes.length+' | '+type+' | '+action+' | Stół '+q[4].toFixed(1)+'° | YL/ZL '+q.slice(0,2).map(v=>v.toFixed(1)).join(' / ')+' | YR/ZR '+q.slice(2,4).map(v=>v.toFixed(1)).join(' / ');
 }
@@ -357,10 +362,30 @@ $('detailPreset').onclick=()=>{
   let pitch=4;
   while(sizes.reduce((n,v)=>n*Math.ceil(v/pitch),1)>650000)pitch+=.5;
   $('pitch').value=pitch;$('angleStep').value=10;$('maxPasses').value=48;
-  $('refinementPasses').value=12;$('continuousSweep').value=35;
-  invalidate();status('Tryb dokładny: voxel '+pitch+' mm, 48 przejść bazowych + 12 dodatkowych. Uruchom porównanie.');
+  $('refinementPasses').value=12;$('pocketPasses').value=24;$('continuousSweep').value=35;
+  invalidate();status('Tryb dokładny: voxel '+pitch+' mm, 48 przejść bazowych + 12 dodatkowych + 24 lokalne. Uruchom porównanie.');
 };
 $('solve').onclick=solve;
+$('continueCut').onclick=()=>{
+  if(!results||busy||!settings.pocketPasses)return;
+  playing=false;invalidateApproval();setBusy(true);$('progress').value=0;
+  status('Poszukiwanie lokalnych cięć w aktualnym naddatku...');
+  const previous=results;
+  worker=new Worker(new URL('./planner.worker.js',import.meta.url),{type:'module'});
+  worker.onmessage=({data})=>{
+    if(data.type==='progress'){$('progress').value=data.value;status(data.mode);}
+    if(data.type==='error'){status(data.message);finish();}
+    if(data.type==='result'){
+      results=data.results;
+      const removed=(previous.sync.metrics.excess-results.sync.metrics.excess)*grid.volume/1000;
+      const removedB=(previous.independent.metrics.excess-results.independent.metrics.excess)*grid.volume/1000;
+      $('progress').value=1;finish();showResults();selectMode();$('timeline').value=1;updateFrame();
+      status('Dodatkowo usunięto A: '+removed.toFixed(1)+' cm³, B: '+removedB.toFixed(1)+' cm³. '+pocketStop(active())+'.');
+    }
+  };
+  worker.onerror=e=>{status(e.message||'Błąd workera');finish();};
+  worker.postMessage({grid,target,settings,continueResults:previous});
+};
 $('cancel').onclick=()=>{finish();status('Anulowano.');$('progress').value=0;};
 $('camera').onclick=resetCamera;$('mode').onchange=selectMode;
 $('play').onclick=()=>{if(Number($('timeline').value)>=1)$('timeline').value=0;playing=true;frameTime=performance.now();};
