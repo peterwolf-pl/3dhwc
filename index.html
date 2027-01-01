@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="./style.css">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head><body>
-<header><strong>3DHWC</strong><span>HOT-WIRE CNC / DIGITAL TWIN</span><small>V2 · geometric CAM · mm</small></header>
+<header><strong>3DHWC</strong><span>HOT-WIRE CNC / DIGITAL TWIN</span><small>V3 · residual CAM · mm</small></header>
 <main><aside id="controls">
 <h2>01 / Model i materiał</h2><label>Import STL / OBJ / GLB<input id="file" type="file" accept=".stl,.obj,.glb"></label>
 <button id="demo">Załaduj krasnala testowego</button>
@@ -30,10 +30,10 @@
 <label>Obrót [°/s]<input id="rotationSpeed" type="number" value="15"></label>
 <label>Indeks stołu [°]<input id="angleStep" type="number" value="15" min="5" max="180"></label>
 <label>Limit przejść<input id="maxPasses" type="number" value="36" min="1" max="96"></label>
-<label>Dodatkowe przejścia<input id="refinementPasses" type="number" value="8" min="0" max="24"></label><label>Obrót w cięciu [°]<input id="continuousSweep" type="number" value="25" min="0" max="90"></label><label>Nachylenie Y/X<input id="independentSlope" type="number" value=".35" step=".05"></label>
+<label>Dodatkowe przejścia<input id="refinementPasses" type="number" value="8" min="0" max="24"></label><label>Lokalne cięcia naddatku<input id="pocketPasses" type="number" value="12" min="0" max="64"></label><label>Obrót w cięciu [°]<input id="continuousSweep" type="number" value="25" min="0" max="90"></label><label>Nachylenie Y/X<input id="independentSlope" type="number" value=".35" step=".05"></label>
 <label>Nachylenie Z/X<input id="independentTilt" type="number" value=".12" step=".02"></label>
 </div>
-<div class="actions"><button id="detailPreset">Tryb dokładny / więcej cięć</button><button id="preview">Aktualizuj podgląd</button><button id="solve" class="primary">Porównaj obie maszyny</button><button id="cancel" disabled>Anuluj</button></div>
+<div class="actions"><button id="detailPreset">Tryb dokładny / lokalne cięcia</button><button id="preview">Aktualizuj podgląd</button><button id="solve" class="primary">Porównaj obie maszyny</button><button id="continueCut" disabled>Wytnij więcej z aktualnego wyniku</button><button id="cancel" disabled>Anuluj</button></div>
 <progress id="progress" value="0" max="1"></progress><p id="status" role="status">Gotowy.</p>
 </aside>
 <section id="workspace">
