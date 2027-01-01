@@ -158,7 +158,7 @@ async function voxelize(){
   if(odd)throw Error('Niespójne przekroje siatki ('+odd+'). Napraw STL do zamkniętej, nieprzecinającej się bryły.');
   return t;
 }
-function setBusy(on){busy=on;$('mode').disabled=on;$('validateSplit').disabled=on||!selectedSplit;for(const id of ['solve','preview','file','demo'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('#controls .fields input,#controls .fields select'))e.disabled=on;$('autoSplit').disabled=on||!active()?.splits.length;$('exportParts').disabled=on||!selectedSplit;$('dryRun').disabled=on||!active()?.passes.length;refreshApproval();}
+function setBusy(on){busy=on;$('mode').disabled=on;$('validateSplit').disabled=on||!selectedSplit;for(const id of ['solve','preview','file','demo','detailPreset'])$(id).disabled=on;$('cancel').disabled=!on;for(const e of document.querySelectorAll('#controls .fields input,#controls .fields select'))e.disabled=on;$('autoSplit').disabled=on||!active()?.splits.length;$('exportParts').disabled=on||!selectedSplit;$('dryRun').disabled=on||!active()?.passes.length;refreshApproval();}
 async function solve(){
   try{
     prepare();setBusy(true);$('progress').value=0;
@@ -351,6 +351,15 @@ function invalidate(){if(busy)return;dirty=true;clearResults();status('Zmieniono
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const geo=await loadFile(f);raw?.dispose();raw=geo;modelName=f.name;prepare();}catch(e){status(e.message);}};
 $('demo').onclick=()=>{raw?.dispose();raw=demo();modelName='Krasnal demonstracyjny';$('up').value='z';try{prepare();}catch(e){status(e.message);}};
 $('preview').onclick=()=>{try{prepare();}catch(e){status(e.message);}};
+$('detailPreset').onclick=()=>{
+  const sizes=['sx','sy','sz'].map(number);
+  if(sizes.some(v=>!Number.isFinite(v)||v<=0)){status('Ustaw prawidłowe wymiary bloku.');return;}
+  let pitch=4;
+  while(sizes.reduce((n,v)=>n*Math.ceil(v/pitch),1)>650000)pitch+=.5;
+  $('pitch').value=pitch;$('angleStep').value=10;$('maxPasses').value=48;
+  $('refinementPasses').value=12;$('continuousSweep').value=35;
+  invalidate();status('Tryb dokładny: voxel '+pitch+' mm, 48 przejść bazowych + 12 dodatkowych. Uruchom porównanie.');
+};
 $('solve').onclick=solve;
 $('cancel').onclick=()=>{finish();status('Anulowano.');$('progress').value=0;};
 $('camera').onclick=resetCamera;$('mode').onchange=selectMode;
