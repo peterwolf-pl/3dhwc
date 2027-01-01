@@ -1,4 +1,4 @@
-# 3DHWC 0.2 - Hot-wire CNC simulator
+# 3DHWC 0.3 - Hot-wire CNC simulator
 
 Browser CAM / geometric digital twin for EPS/XPS sculpture machining with a straight tensioned hot wire and rotary A axis.
 
@@ -15,7 +15,7 @@ Open localhost:8080. The browser uses pinned Three.js and Manifold WASM CDN modu
 
 1. Load a closed STL, OBJ or uncompressed self-contained GLB. Choose up axis, final height and stock dimensions in millimetres.
 2. Enter actual machine span, travel, fixture clearance, kerf and feeds.
-3. Calculate both machine configurations. Use the detailed preset for smaller cells, finer angular search and additional passes.
+3. Calculate both machine configurations. Use the detailed preset for smaller cells, finer angular search and additional passes. Click **Wytnij więcej z aktualnego wyniku** to continue local finishing from the current stock, without restarting roughing.
 4. Play/scrub the complete trajectory: park, A-axis indexing, approach, simultaneous cutting, retrace and manual offcut removal.
 5. Turn on the orange excess-material map. Compare remaining excess, retained target, pass count and estimated motion duration.
 6. Select a suggested seam or screen three candidates automatically. Replan the selected two parts at full settings.
@@ -32,6 +32,14 @@ Open localhost:8080. The browser uses pinned Three.js and Manifold WASM CDN modu
 - Separate fragments are removed only if disconnected from target and fixture. A candidate that disconnects the target from its support is rejected. Manual clearance occurs at park.
 - Independent machine retains a better synchronized plan as a fallback.
 - This is not a globally optimal CAM solver; no unlimited search or guarantee of reaching all recesses. Some undercuts are impossible with a straight wire.
+
+## Residual-driven finishing (0.3)
+
+The previous envelope and through-channel search required a route from above to below the stock. This misses open-sided and blind concavities. The new stage projects protected target cells and actual residual stock into a cropped wire-configuration grid for each orientation. A flood-fill finds positions reachable from above; horizontal and vertical local cutting strokes are ranked by remaining material. A stroke can enter an accessible recess and retrace the same opening, including sideways cuts under protrusions. Independent endpoints are evaluated at intermediate vertical inclinations. Each candidate is checked by the existing swept-wire, travel, fixture and support simulation before acceptance.
+
+Default 12 additional local cuts, detailed preset 24, maximum 64 per run. Continuation appends accepted passes to both existing plans. Report distinguishes budget exhausted, no accepted candidate in the finite search, and no residual voxels. Failure to find a path is not a proof of geometric impossibility. Arbitrary rotation/tilt changes in a closed recess are not exhaustively searched; the earlier continuous stage is still available.
+
+Regression fixture (100 x 100 x 120 mm, pitch 5 mm, two upper protrusions and a connecting bridge): previous refined planner left 104 / 87 excess cells for sync / independent, and the added stage reached zero remaining excess cells in both discrete models, with zero missing target cells. These are geometric voxel results, not physical accuracy or evidence about a particular uploaded STL. Coarse swept-voxel overlap can overestimate material removal.
 
 ## Original-mesh splitting and joints
 
