@@ -1,9 +1,11 @@
+import {finishPockets} from './pockets.js';
 import {refine} from './refinement.js';
 import {plan,splitSuggestions,splitTarget} from './core.js';
 
 function solveOne(grid,target,settings,mode,progress){
-  const base=plan(grid,target,settings,mode,p=>progress(.65*p));
-  return refine(grid,target,base,settings,p=>progress(.65+.35*p));
+  const base=plan(grid,target,settings,mode,p=>progress(.45*p));
+  const refined=refine(grid,target,base,settings,p=>progress(.45+.25*p));
+  return finishPockets(grid,target,refined,settings,p=>progress(.70+.30*p),settings.pocketPasses??12);
 }
 function solveSplit(grid,target,settings,mode,split,progress){
   const parts=splitTarget(grid,target,split),summary=[];
@@ -19,13 +21,25 @@ function solveSplit(grid,target,settings,mode,split,progress){
     excessCm3:summary.every(p=>p.metrics)?summary.reduce((n,p)=>n+p.metrics.excessCm3,0):null,
     seconds:summary.every(p=>p.metrics)?summary.reduce((n,p)=>n+p.seconds,0):null};
 }
-self.onmessage=({data:{grid,target,settings,modes,split,mode,autoSplits}})=>{
+self.onmessage=({data:{grid,target,settings,modes,split,mode,autoSplits,continueResults}})=>{
   try{
     const progress=(value,mode)=>self.postMessage({type:'progress',value,mode});
+    if(continueResults){
+      const results={};
+      const modes=['sync','independent'];
+      for(let i=0;i<modes.length;i++){
+        const mode=modes[i];
+        results[mode]=finishPockets(grid,target,continueResults[mode],settings,(p,stats)=>progress((i+p)/2,mode+' / pozostały naddatek: '+stats.remaining+' voxeli'),settings.pocketPasses??12);
+      }
+      if(results.sync.metrics.excess<results.independent.metrics.excess&&!results.sync.loose)
+        results.independent={...results.sync,mode:'independent',fallback:true};
+      for(const mode of modes)results[mode].splits=splitSuggestions(grid,target,results[mode].stock);
+      self.postMessage({type:'result',results});return;
+    }
     if(autoSplits){
       // Evaluate the top three heuristic seams with a bounded screening budget.
       // The final selected pair still needs full-budget validation.
-      const shortlist=autoSplits.slice(0,3),screen={...settings,maxPasses:Math.min(16,settings.maxPasses),refinementPasses:Math.min(2,settings.refinementPasses)};
+      const shortlist=autoSplits.slice(0,3),screen={...settings,maxPasses:Math.min(16,settings.maxPasses),refinementPasses:Math.min(2,settings.refinementPasses),pocketPasses:Math.min(2,settings.pocketPasses??12)};
       const evaluated=[];
       for(let i=0;i<shortlist.length;i++){
         const s=shortlist[i],r=solveSplit(grid,target,screen,mode,s,p=>progress((i+p)/shortlist.length,'split screening'));
