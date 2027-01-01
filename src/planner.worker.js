@@ -1,3 +1,4 @@
+import {refine} from './refinement.js';
 import {plan,splitSuggestions,validateSplit} from './core.js';
 self.onmessage=({data:{grid,target,settings,modes,split,mode}})=>{
   try{
@@ -8,7 +9,8 @@ self.onmessage=({data:{grid,target,settings,modes,split,mode}})=>{
     const results={};
     for(let i=0;i<modes.length;i++){
       const mode=modes[i];
-      results[mode]=plan(grid,target,settings,mode,p=>self.postMessage({type:'progress',value:(i+p)/modes.length,mode}));
+      const base=plan(grid,target,settings,mode,p=>self.postMessage({type:'progress',value:(i+.65*p)/modes.length,mode}));
+      results[mode]=refine(grid,target,base,settings,p=>self.postMessage({type:'progress',value:(i+.65+.35*p)/modes.length,mode:mode+' / refinement'}));
     }
     // Independent axes can execute every synchronized path. Never discard a
     // better known synchronized solution merely because the search is greedy.
