@@ -233,13 +233,14 @@ function buildPlayback(motion){
   }
   return {segments,total};
 }
-function updateFrame(){
+function updateFrame(renderStock=true){
   if(!grid)return;const r=active();if(!r?.passes.length||!playback?.segments.length){drawStock(r?.stock||filled(grid.n));wire.visible=false;return;}
   const t=Number($('timeline').value),at=t*playback.total,segs=playback.segments;
   let lo=0,hi=segs.length-1;
   while(lo<hi){const mid=(lo+hi)>>1;if(segs[mid].end<at)lo=mid+1;else hi=mid;}
-  const seg=segs[lo],fraction=Math.max(0,Math.min(1,(at-seg.start)/(seg.end-seg.start))),index=seg.passIndex,pass=r.passes[index],p=pass.p,stock=filled(grid.n);
+  const seg=segs[lo],fraction=Math.max(0,Math.min(1,(at-seg.start)/(seg.end-seg.start))),index=seg.passIndex,pass=r.passes[index],p=pass.p,stock=renderStock?filled(grid.n):null;
   const tCut=seg.progress0+(seg.cutProgress-seg.progress0)*fraction,q=interpolate(seg.q0,seg.q1,fraction);
+  if(renderStock){
   for(let j=0;j<index;j++){for(const i of r.passes[j].cut)stock[i]=0;for(const i of r.passes[j].offcuts)stock[i]=0;}
   if(pass.cutAt){
     for(let j=0;j<pass.cut.length;j++)if(pass.cutAt[j]<=tCut+1e-8)stock[pass.cut[j]]=0;
@@ -248,10 +249,10 @@ function updateFrame(){
     for(let j=0;j<pass.cut.length;j++)if(pass.cutH[j]>=h-1e-6)stock[pass.cut[j]]=0;
   }
   if(seg.action==='clear'&&fraction>=.5||t>=1)for(const i of pass.offcuts)stock[i]=0;
+  drawStock(stock);}
   rotor.rotation.z=q[4]*Math.PI/180;
   const points=[[-settings.span/2,q[0],q[1]],[settings.span/2,q[2],q[3]]],pos=wire.geometry.attributes.position;
   points.forEach((v,i)=>pos.setXYZ(i,...v));pos.needsUpdate=true;wire.geometry.computeBoundingSphere();wire.visible=true;
-  drawStock(stock);
   const type=pass.kind==='continuous'?'Ciągły obrót i interpolacja osi':pass.kind==='channel'?'Dostępna wnęka':'Cięcie indeksowane';
   const action={cut:'Cięcie',retrace:'Odwrót po ścieżce',park:'Pozycja bezpieczna',index:'Obrót / ustawienie osi',approach:'Dojazd',pause:seg.action==='clear'?'Ręczne usunięcie odpadów':'Kontrola mocowania'}[seg.kind]||seg.kind;
   $('passInfo').textContent='Przejście '+(index+1)+'/'+r.passes.length+' | '+type+' | '+action+' | Stół '+q[4].toFixed(1)+'° | YL/ZL '+q.slice(0,2).map(v=>v.toFixed(1)).join(' / ')+' | YR/ZR '+q.slice(2,4).map(v=>v.toFixed(1)).join(' / ');
@@ -315,7 +316,24 @@ function zipFiles(files){
   e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,centralSize,true);e.setUint32(16,offset,true);
   return new Blob([...chunks,...central,end],{type:'application/zip'});
 }
-$('autoSplit').onclick=()=>{if(active()?.splits.length)showSplit(active().splits[0]);};
+$('autoSplit').onclick=()=>{
+  if(!active()?.splits.length||busy)return;
+  playing=false;setBusy(true);$('progress').value=0;
+  $('splitReport').textContent='Porównywanie trzech najlepszych płaszczyzn w ograniczonym budżecie...';
+  worker=new Worker(new URL('./planner.worker.js',import.meta.url),{type:'module'});
+  worker.onmessage=({data})=>{
+    if(data.type==='progress'){$('progress').value=data.value;status('Automatyczny podział: '+Math.round(data.value*100)+'%');}
+    if(data.type==='error'){status(data.message);finish();}
+    if(data.type==='autoSplitResult'){
+      finish();status('Zakończono przesiew płaszczyzn.');
+      if(!data.best){$('splitReport').textContent='Żaden z trzech kandydatów nie przeszedł kontroli geometrycznej. Wybierz inny szew lub popraw mocowanie.';return;}
+      showSplit(data.best.split);
+      $('splitReport').textContent='Wybrano najlepszy z '+data.evaluated.length+' sprawdzonych szwów: '+data.best.result.excessCm3.toFixed(1)+' cm³ naddatku obu części (przesiew). Uruchom pełne przeliczenie przed eksportem.';
+    }
+  };
+  worker.onerror=e=>{status(e.message||'Błąd workera');finish();};
+  worker.postMessage({grid,target,settings,autoSplits:active().splits,mode:$('mode').value});
+};
 $('exportParts').onclick=async()=>{
   if(!selectedSplit||!source||!target||busy)return;
   const split=selectedSplit,geometry=source.geometry.clone();
@@ -339,7 +357,7 @@ $('camera').onclick=resetCamera;$('mode').onchange=selectMode;
 $('play').onclick=()=>{if(Number($('timeline').value)>=1)$('timeline').value=0;playing=true;frameTime=performance.now();};
 $('pause').onclick=()=>{playing=false;};$('reset').onclick=()=>{playing=false;$('timeline').value=0;updateFrame();};
 $('timeline').oninput=()=>{playing=false;updateFrame();};
-for(const id of ['ghost','transparent','errors'])$(id).onchange=updateFrame;
+for(const id of ['ghost','transparent','errors'])$(id).onchange=()=>updateFrame();
 $('export').onclick=exportPlan;
 $('validateSplit').onclick=()=>{
   if(!selectedSplit||busy||!active())return;
@@ -364,7 +382,7 @@ function animate(now){
   requestAnimationFrame(animate);controls.update();
   if(playing&&playback?.total){
     const dt=Math.min(.1,(now-frameTime)/1000);frameTime=now;lastT=Math.min(1,Number($('timeline').value)+dt*number('speed')/playback.total);
-    $('timeline').value=lastT;if(now-lastDraw>65||lastT>=1){updateFrame();lastDraw=now;}if(lastT>=1)playing=false;
+    $('timeline').value=lastT;const refresh=now-lastDraw>65||lastT>=1;updateFrame(refresh);if(refresh)lastDraw=now;if(lastT>=1)playing=false;
   }
   renderer.render(scene,camera);
 }
